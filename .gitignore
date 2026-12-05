@@ -1,0 +1,11 @@
+/uploads/
+/agent-tools/
+/tmp/
+*.test
+/jiugongge
+/jiugongge.exe
+/九宫格拼图
+/九宫格拼图-错误日志.txt
+
+# Build output. The Windows exe is published as a GitHub Release, not stored in git.
+/artifacts/

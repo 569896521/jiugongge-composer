@@ -11,9 +11,18 @@ import (
 
 // RenderFiles composes the first nine paths (fewer leaves white cells).
 func RenderFiles(paths []string, opt Options) (*image.RGBA, error) {
-	n := len(paths)
-	if n > 9 {
-		n = 9
+	cells, err := UniformCells(3, 3, opt.Width, opt.Height, opt.Gutter)
+	if err != nil {
+		return nil, err
+	}
+	return RenderCells(paths, opt.Width, opt.Height, cells, opt.Fit)
+}
+
+// RenderCells composes paths into an explicit cell layout.
+func RenderCells(paths []string, width, height int, cells []image.Rectangle, fit Fit) (*image.RGBA, error) {
+	n := len(cells)
+	if len(paths) < n {
+		n = len(paths)
 	}
 	imgs := make([]image.Image, n)
 	for i := 0; i < n; i++ {
@@ -23,7 +32,7 @@ func RenderFiles(paths []string, opt Options) (*image.RGBA, error) {
 		}
 		imgs[i] = img
 	}
-	return Compose(imgs, opt)
+	return ComposeCells(imgs, width, height, cells, fit)
 }
 
 // EncodePNG writes a lossless PNG.

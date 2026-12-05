@@ -25,6 +25,7 @@ import (
 
 	"jiugongge/fonts"
 	"jiugongge/internal/compose"
+	"jiugongge/internal/prefs"
 )
 
 const (
@@ -45,7 +46,11 @@ const (
 
 type settings struct {
 	width, height, gutter, quality int
+	rows, cols                     int
 	fit                            compose.Fit
+	cells                          []image.Rectangle
+	preset                         string
+	board                          bool
 }
 
 type photo struct {
@@ -65,6 +70,7 @@ type uiMsg struct {
 	items []photo
 	err   error
 	text  string
+	path  string
 }
 
 type UI struct {
@@ -75,9 +81,24 @@ type UI struct {
 	addBtn, removeBtn, clearBtn widget.Clickable
 	upBtn, downBtn              widget.Clickable
 	pngBtn, jpgBtn              widget.Clickable
+	openFolderBtn               widget.Clickable
 	fit                         widget.Enum
+	sizeMode                    widget.Enum
+	openBox                     widget.Bool
 
-	widthEd, heightEd, gutterEd, qualityEd widget.Editor
+	widthEd, heightEd, gutterEd, qualityEd    widget.Editor
+	rowsEd, colsEd, cellWEd, cellHEd, scaleEd widget.Editor
+
+	groupBtns    map[string]*widget.Clickable
+	presetBtns   map[string]*widget.Clickable
+	templateList widget.List
+	settingsList widget.List
+
+	groupID                      string
+	active                       compose.Preset
+	snapRows, snapCols, snapMode string
+	prefs                        prefs.Prefs
+	prefsPath                    string
 
 	items    []photo
 	rows     []rowState
@@ -88,6 +109,7 @@ type UI struct {
 	dragY            float32
 
 	settings   settings
+	slotN      int
 	dirty      bool
 	preview    image.Image
 	previewOp  paint.ImageOp
@@ -155,24 +177,33 @@ func newUI() (*UI, error) {
 	}
 	ui.expl = explorer.NewExplorer(ui.win)
 	ui.fit.Value = "cover"
-	for _, ed := range []struct {
-		e *widget.Editor
-		t string
-	}{
-		{&ui.widthEd, "3000"},
-		{&ui.heightEd, "3000"},
-		{&ui.gutterEd, "36"},
-		{&ui.qualityEd, "92"},
-	} {
-		ed.e.SingleLine = true
-		ed.e.Filter = "0123456789"
-		ed.e.MaxLen = 5
-		ed.e.SetText(ed.t)
+	ui.sizeMode.Value = "canvas"
+	ui.groupBtns = map[string]*widget.Clickable{}
+	ui.presetBtns = map[string]*widget.Clickable{}
+	ui.templateList.Axis = layout.Horizontal
+	ui.settingsList.Axis = layout.Vertical
+	ui.prefs = prefs.Default()
+	if path, err := prefs.File(); err == nil {
+		ui.prefsPath = path
+		if loaded, lerr := prefs.Load(path); lerr == nil {
+			ui.prefs = loaded
+		}
 	}
+	ui.openBox.Value = ui.prefs.OpenAfterExport
+	for _, ed := range []*widget.Editor{&ui.widthEd, &ui.heightEd, &ui.gutterEd, &ui.qualityEd, &ui.rowsEd, &ui.colsEd, &ui.cellWEd, &ui.cellHEd, &ui.scaleEd} {
+		ed.SingleLine = true
+		ed.Filter = "0123456789"
+		ed.MaxLen = 5
+	}
+	ui.qualityEd.SetText("92")
+	if p, ok := compose.PresetByID("custom"); ok {
+		ui.applyPreset(p)
+	}
+	ui.syncSettings()
 	ui.win.Option(
 		app.Title("九宫格拼图"),
-		app.Size(unit.Dp(1180), unit.Dp(780)),
-		app.MinSize(unit.Dp(980), unit.Dp(680)),
+		app.Size(unit.Dp(1240), unit.Dp(860)),
+		app.MinSize(unit.Dp(1080), unit.Dp(760)),
 	)
 	if len(os.Args) > 1 {
 		ui.enqueuePaths(os.Args[1:])
@@ -224,16 +255,46 @@ func (u *UI) setStatus(text string, t tone) {
 }
 
 func (u *UI) syncSettings() {
-	w, wok := parseInt(u.widthEd.Text(), minCanvas, maxCanvas)
-	h, hok := parseInt(u.heightEd.Text(), minCanvas, maxCanvas)
-	g, gok := parseInt(u.gutterEd.Text(), 0, maxCanvas)
+	rows, rok := parseInt(u.rowsEd.Text(), 1, compose.MaxGrid)
+	cols, cok := parseInt(u.colsEd.Text(), 1, compose.MaxGrid)
+	g, gok := parseInt(u.gutterEd.Text(), 0, compose.MaxSide)
 	q, qok := parseInt(u.qualityEd.Text(), 1, 100)
-	if !wok || !hok || !gok || !qok {
-		u.formErr = fmt.Sprintf("请填写整数：宽和高 %d–%d，白间隔 ≥ 0，JPG 质量 1–100。", minCanvas, maxCanvas)
+	scale, sok := parseInt(u.scaleEd.Text(), 1, 8)
+	if !rok || !cok || !gok || !qok || !sok {
+		u.formErr = "请填写整数：行列 1–10，白间隔 ≥ 0，倍数 1–8，JPG 质量 1–100。"
 		return
 	}
-	if g*2 >= w || g*2 >= h {
-		u.formErr = "白间隔过大，需要小于宽和高的一半。"
+	useBoard := len(u.active.Board) > 0 &&
+		u.rowsEd.Text() == u.snapRows &&
+		u.colsEd.Text() == u.snapCols &&
+		u.sizeMode.Value == u.snapMode
+	var (
+		width, height int
+		cells         []image.Rectangle
+		err           error
+	)
+	if useBoard {
+		width, height, cells, err = compose.BoardCanvas(u.active.Board, scale, g)
+	} else if u.sizeMode.Value == "cell" {
+		cw, cwok := parseInt(u.cellWEd.Text(), 16, compose.MaxSide)
+		ch, chok := parseInt(u.cellHEd.Text(), 16, compose.MaxSide)
+		if !cwok || !chok {
+			u.formErr = "单格宽高需为 16–8192 的整数。"
+			return
+		}
+		width, height, cells, err = compose.CellCanvas(cols, rows, cw, ch, g)
+	} else {
+		var wok, hok bool
+		width, wok = parseInt(u.widthEd.Text(), minCanvas, compose.MaxSide)
+		height, hok = parseInt(u.heightEd.Text(), minCanvas, compose.MaxSide)
+		if !wok || !hok {
+			u.formErr = fmt.Sprintf("整图宽高需为 %d–%d 的整数。", minCanvas, compose.MaxSide)
+			return
+		}
+		cells, err = compose.UniformCells(cols, rows, width, height, g)
+	}
+	if err != nil {
+		u.formErr = err.Error()
 		return
 	}
 	u.formErr = ""
@@ -241,39 +302,40 @@ func (u *UI) syncSettings() {
 	if u.fit.Value == "contain" {
 		fit = compose.FitContain
 	}
-	next := settings{width: w, height: h, gutter: g, quality: q, fit: fit}
-	if next != u.settings {
+	next := settings{
+		width: width, height: height, gutter: g, quality: q,
+		rows: rows, cols: cols, fit: fit, cells: cells,
+		preset: u.active.Name, board: useBoard,
+	}
+	if settingsKey(u.settings) != settingsKey(next) {
 		u.settings = next
+		u.slotN = len(cells)
 		u.dirty = true
 	}
+}
+
+func settingsKey(s settings) string {
+	b := fmt.Sprintf("%d|%d|%d|%d|%d|%d|%t|%s", s.width, s.height, s.gutter, s.quality, int(s.fit), len(s.cells), s.board, s.preset)
+	for _, c := range s.cells {
+		b += fmt.Sprintf("/%d,%d,%d,%d", c.Min.X, c.Min.Y, c.Max.X, c.Max.Y)
+	}
+	return b
 }
 
 func (u *UI) rebuildPreview() {
 	if !u.dirty {
 		return
 	}
-	pw, ph := fitPreview(u.settings.width, u.settings.height, 900)
-	g := 0
-	if u.settings.width > 0 {
-		g = u.settings.gutter * pw / u.settings.width
-	}
-	if u.settings.gutter > 0 && g < 1 && pw > 32 && ph > 32 {
-		g = 1
-	}
-	if g*2 >= pw || g*2 >= ph {
-		g = 0
-	}
-	n := len(u.items)
-	if n > 9 {
-		n = 9
+	pw, ph, cells := compose.ScaleCells(u.settings.width, u.settings.height, u.settings.cells, 900)
+	n := len(cells)
+	if len(u.items) < n {
+		n = len(u.items)
 	}
 	imgs := make([]image.Image, n)
 	for i := 0; i < n; i++ {
 		imgs[i] = u.items[i].thumb
 	}
-	img, err := compose.Compose(imgs, compose.Options{
-		Width: pw, Height: ph, Gutter: g, Fit: u.settings.fit,
-	})
+	img, err := compose.ComposeCells(imgs, pw, ph, cells, u.settings.fit)
 	if err != nil {
 		u.setStatus(err.Error(), toneErr)
 		u.dirty = false
@@ -334,7 +396,16 @@ func (u *UI) apply(msg uiMsg) {
 		}
 		u.setStatus("无法打开文件："+msg.err.Error(), toneErr)
 	case "export-ok":
+		if msg.path != "" {
+			u.prefs.LastOutput = msg.path
+			u.savePrefs()
+		}
 		u.setStatus(msg.text, toneOK)
+		if u.prefs.OpenAfterExport && msg.path != "" {
+			if err := prefs.OpenFolder(msg.path); err != nil && !errors.Is(err, prefs.ErrExplorerUnavailable) {
+				u.setStatus(msg.text+" 但没能打开文件夹："+err.Error(), toneErr)
+			}
+		}
 	case "export-cancel":
 		u.setStatus("已取消导出。", toneInfo)
 	case "export-err":
@@ -467,25 +538,23 @@ func (u *UI) export(kind string) {
 		u.setStatus(u.formErr, toneErr)
 		return
 	}
-	n := len(u.items)
-	if n > 9 {
-		n = 9
+	n := len(u.settings.cells)
+	if len(u.items) < n {
+		n = len(u.items)
 	}
 	paths := make([]string, n)
 	for i := 0; i < n; i++ {
 		paths[i] = u.items[i].path
 	}
-	opt := compose.Options{
-		Width:  u.settings.width,
-		Height: u.settings.height,
-		Gutter: u.settings.gutter,
-		Fit:    u.settings.fit,
-	}
+	cells := append([]image.Rectangle(nil), u.settings.cells...)
+	width, height := u.settings.width, u.settings.height
+	fit := u.settings.fit
 	quality := u.settings.quality
 	total := len(u.items)
-	name := "九宫格.png"
+	slots := len(u.settings.cells)
+	name := "拼图.png"
 	if kind == "jpg" {
-		name = "九宫格.jpg"
+		name = "拼图.jpg"
 	}
 	u.dialogOpen = true
 	u.setStatus("请选择保存位置…", toneInfo)
@@ -510,7 +579,7 @@ func (u *UI) export(kind string) {
 		} else if compose.FormatFromName(outName) == "png" && strings.HasSuffix(strings.ToLower(outName), ".png") {
 			format = "png"
 		}
-		img, err := compose.RenderFiles(paths, opt)
+		img, err := compose.RenderCells(paths, width, height, cells, fit)
 		if err != nil {
 			wc.Close()
 			u.inbox <- uiMsg{kind: "export-err", err: err}
@@ -537,11 +606,11 @@ func (u *UI) export(kind string) {
 		}
 		note := fmt.Sprintf("已导出 %s：%s", label, outName)
 		if len(paths) == 0 {
-			note += "（当前没有图片，导出的是纯白九宫格）"
-		} else if total > 9 {
-			note += "（按当前顺序使用了前 9 张）"
+			note += "（当前没有图片，导出的是纯白画布）"
+		} else if total > slots {
+			note += fmt.Sprintf("（按当前顺序使用了前 %d 张）", slots)
 		}
-		u.inbox <- uiMsg{kind: "export-ok", text: note}
+		u.inbox <- uiMsg{kind: "export-ok", text: note, path: outName}
 		u.win.Invalidate()
 	}()
 }

@@ -60,36 +60,11 @@ func Compose(images []image.Image, opt Options) (*image.RGBA, error) {
 // column and the last row so the cells plus two gutters equal width and height.
 func Cells(width, height, gutter int) ([9]image.Rectangle, error) {
 	var cells [9]image.Rectangle
-	if width < 16 || height < 16 {
-		return cells, ErrSize
+	got, err := UniformCells(3, 3, width, height, gutter)
+	if err != nil {
+		return cells, err
 	}
-	if gutter < 0 {
-		return cells, ErrGutter
-	}
-	if gutter*2 >= width || gutter*2 >= height {
-		return cells, ErrGutter
-	}
-	innerW := width - 2*gutter
-	innerH := height - 2*gutter
-	baseW, extraW := innerW/3, innerW%3
-	baseH, extraH := innerH/3, innerH%3
-	widths := [3]int{baseW, baseW, baseW + extraW}
-	heights := [3]int{baseH, baseH, baseH + extraH}
-	y := 0
-	for row := 0; row < 3; row++ {
-		x := 0
-		for col := 0; col < 3; col++ {
-			cells[row*3+col] = image.Rect(x, y, x+widths[col], y+heights[row])
-			x += widths[col]
-			if col < 2 {
-				x += gutter
-			}
-		}
-		y += heights[row]
-		if row < 2 {
-			y += gutter
-		}
-	}
+	copy(cells[:], got)
 	return cells, nil
 }
 

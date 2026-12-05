@@ -58,9 +58,9 @@ func (u *UI) frame(gtx layout.Context) {
 	u.syncSettings()
 	u.rebuildPreview()
 	u.draw(gtx)
-	before := u.settings
+	before := settingsKey(u.settings)
 	u.syncSettings()
-	if u.settings != before {
+	if settingsKey(u.settings) != before {
 		u.win.Invalidate()
 	}
 }
@@ -88,7 +88,7 @@ func (u *UI) leftPanel(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(u.label(unit.Sp(22), colText, "九宫格拼图")),
 				layout.Rigid(layout.Spacer{Height: unit.Dp(4)}.Layout),
-				layout.Rigid(u.label(unit.Sp(13), colMuted, "把商品图排成 3×3，导出一张大图。")),
+				layout.Rigid(u.label(unit.Sp(13), colMuted, "把商品图排成格子，导出一张大图。")),
 				layout.Rigid(layout.Spacer{Height: unit.Dp(12)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
@@ -120,15 +120,19 @@ func (u *UI) leftPanel(gtx layout.Context) layout.Dimensions {
 
 func (u *UI) countLine() string {
 	n := len(u.items)
+	slots := u.slotN
+	if slots < 1 {
+		slots = 1
+	}
 	switch {
 	case n == 0:
-		return "还没有图片。空格子会是纯白。"
-	case n < 9:
-		return fmt.Sprintf("已添加 %d 张，空出的 %d 格为纯白 #FFFFFF。", n, 9-n)
-	case n == 9:
-		return "已添加 9 张，将全部导出。"
+		return fmt.Sprintf("还没有图片。空出的 %d 格是纯白。", slots)
+	case n < slots:
+		return fmt.Sprintf("已添加 %d 张，空出的 %d 格为纯白 #FFFFFF。", n, slots-n)
+	case n == slots:
+		return fmt.Sprintf("已添加 %d 张，将全部导出。", n)
 	default:
-		return fmt.Sprintf("已添加 %d 张。按当前顺序只导出前 9 张，其余不导出。", n)
+		return fmt.Sprintf("已添加 %d 张。按当前顺序只导出前 %d 张，其余不导出。", n, slots)
 	}
 }
 
@@ -153,6 +157,25 @@ func (u *UI) handleClicks(gtx layout.Context) {
 	}
 	if u.jpgBtn.Clicked(gtx) {
 		u.export("jpg")
+	}
+	for _, g := range compose.Groups() {
+		if u.clicker(u.groupBtns, g.ID).Clicked(gtx) && u.groupID != g.ID {
+			if ps := compose.PresetsIn(g.ID); len(ps) > 0 {
+				u.applyPreset(ps[0])
+			}
+		}
+	}
+	for _, p := range compose.PresetsIn(u.groupID) {
+		if u.clicker(u.presetBtns, p.ID).Clicked(gtx) && u.active.ID != p.ID {
+			u.applyPreset(p)
+		}
+	}
+	if u.openBox.Update(gtx) {
+		u.prefs.OpenAfterExport = u.openBox.Value
+		u.savePrefs()
+	}
+	if u.openFolderBtn.Clicked(gtx) {
+		u.openLastFolder()
 	}
 }
 
@@ -227,7 +250,7 @@ func (u *UI) photoRow(gtx layout.Context, i int) layout.Dimensions {
 				}),
 				layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return u.badge(gtx, i < 9)
+					return u.badge(gtx, i < u.slotN)
 				}),
 				layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
 			)
@@ -364,7 +387,11 @@ func (u *UI) previewCaption() string {
 	if u.settings.fit == compose.FitContain {
 		mode = "完整显示"
 	}
-	return fmt.Sprintf("输出 %d×%d · 白间隔 %d · %s", u.settings.width, u.settings.height, u.settings.gutter, mode)
+	name := u.settings.preset
+	if name == "" {
+		name = "自定义"
+	}
+	return fmt.Sprintf("%s · %d 格 · 输出 %d×%d · 间隔 %d · %s", name, len(u.settings.cells), u.settings.width, u.settings.height, u.settings.gutter, mode)
 }
 
 func (u *UI) previewWell(gtx layout.Context) layout.Dimensions {
@@ -393,54 +420,21 @@ func (u *UI) previewWell(gtx layout.Context) layout.Dimensions {
 }
 
 func (u *UI) settingsCard(gtx layout.Context) layout.Dimensions {
+	max := gtx.Dp(unit.Dp(430))
+	if gtx.Constraints.Max.Y > max {
+		gtx.Constraints.Max.Y = max
+	}
+	gtx.Constraints.Min.Y = gtx.Constraints.Max.Y
 	return u.card(gtx, func(gtx layout.Context) layout.Dimensions {
-		return layout.UniformInset(unit.Dp(16)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		return layout.UniformInset(unit.Dp(12)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
-						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-							return u.field(gtx, "输出宽度", &u.widthEd)
-						}),
-						layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
-						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-							return u.field(gtx, "输出高度", &u.heightEd)
-						}),
-						layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
-						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-							return u.field(gtx, "白间隔", &u.gutterEd)
-						}),
-						layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
-						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-							return u.field(gtx, "JPG 质量", &u.qualityEd)
-						}),
-					)
-				}),
-				layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-						layout.Rigid(u.label(unit.Sp(14), colText, "填充")),
-						layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return material.RadioButton(u.th, &u.fit, "cover", "居中裁剪（铺满格子）").Layout(gtx)
-						}),
-						layout.Rigid(layout.Spacer{Width: unit.Dp(16)}.Layout),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return material.RadioButton(u.th, &u.fit, "contain", "完整显示（白边）").Layout(gtx)
-						}),
-					)
+				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+					return material.List(u.th, &u.settingsList).Layout(gtx, 1, func(gtx layout.Context, _ int) layout.Dimensions {
+						return u.settingsBody(gtx)
+					})
 				}),
 				layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
-				layout.Rigid(u.hintLine),
-				layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-						layout.Rigid(u.button(&u.pngBtn, "导出 PNG", colAccent, colWhite)),
-						layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
-						layout.Rigid(u.button(&u.jpgBtn, "导出 JPG", colAccent, colWhite)),
-						layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
-						layout.Flexed(1, u.statusLabel),
-					)
-				}),
+				layout.Rigid(u.exportRow),
 			)
 		})
 	})
@@ -450,11 +444,15 @@ func (u *UI) hintLine(gtx layout.Context) layout.Dimensions {
 	if u.formErr != "" {
 		return u.label(unit.Sp(13), colDanger, u.formErr)(gtx)
 	}
-	msg := "白间隔是格子之间的纯白分隔（#FFFFFF），方便以后把大图切成九张。"
-	if u.settings.width%3 == 0 && u.settings.height%3 == 0 {
-		msg += " 当前宽高能被 3 整除，等分切片会落在白间隔里。"
-	} else {
-		msg += " 建议把宽和高设为 3 的倍数，等分切片更整齐。"
+	if u.settings.board {
+		return u.label(unit.Sp(13), colMuted, "白间隔是纯白 #FFFFFF。这种模块拼版请沿白间隔切开，不要把整张图等分。")(gtx)
+	}
+	msg := "白间隔是格子之间的纯白分隔（#FFFFFF）。"
+	cols, rows := u.settings.cols, u.settings.rows
+	if cols > 1 && rows > 0 && u.settings.width%cols == 0 && u.settings.height%rows == 0 {
+		msg += " 当前宽能被列数整除、高能被行数整除，等分切线会落在白间隔里。"
+	} else if cols > 1 {
+		msg += " 想等分切片时，让宽度能被列数整除、高度能被行数整除。"
 	}
 	return u.label(unit.Sp(13), colMuted, msg)(gtx)
 }

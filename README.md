@@ -10,7 +10,13 @@
 scripts/build-windows.sh
 ```
 
-生成的文件是 `artifacts/release/九宫格拼图.exe`（该目录已被忽略，不会提交）。把这个文件拷到 Windows 电脑上，双击运行。若仓库的 Releases 页面附有同名文件，也可以直接下载那一份。
+生成的文件是 `artifacts/release/九宫格拼图.exe`（该目录已被忽略，不会提交）。把这个文件拷到 Windows 电脑上，双击运行。
+
+也可以从 Releases 直接下载，不必自己编译：
+
+https://github.com/569896521/jiugongge-composer/releases/download/v1.0.0/jiugongge.exe
+
+下载后的文件名是 `jiugongge.exe`，和本地编译出的「九宫格拼图.exe」是同一个程序。
 
 ## 怎么用
 
